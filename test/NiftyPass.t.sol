@@ -2,265 +2,268 @@
 pragma solidity ^0.8.13;
 
 import "forge-std/Test.sol";
-import "../src/NiftyPass.sol";
-import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import {NiftyPass} from "../src/NiftyPass.sol";
+import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 
 contract MockERC721 is ERC721 {
     constructor() ERC721("MockToken", "MTK") {}
 
-    function mint(address to, uint256 tokenId) public {
+    function mint(address to, uint256 tokenId) external {
         _mint(to, tokenId);
     }
 }
 
 contract NiftyPassTest is Test {
-    NiftyPass public niftyPass;
-    MockERC721 public mockNFT;
-    address public owner = address(1);
-    address public user = address(2);
+    event RulesetCreated(uint256 indexed rulesetId, address owner);
+    event RulesetRemoved(uint256 indexed rulesetId);
+    event RuleAdded(
+        uint256 indexed rulesetId,
+        uint256 ruleIndex,
+        NiftyPass.RuleType ruleType,
+        address erc721Contract,
+        uint256[] params
+    );
+    event RuleRemoved(uint256 indexed rulesetId, uint256 ruleIndex);
+
+    NiftyPass internal niftyPass;
+    MockERC721 internal mockNFT;
+
+    address internal rulesetOwner = makeAddr("rulesetOwner");
+    address internal newRulesetOwner = makeAddr("newRulesetOwner");
+    address internal user = makeAddr("user");
+    address internal otherUser = makeAddr("otherUser");
 
     function setUp() public {
-        vm.startPrank(owner);
-        niftyPass = new NiftyPass(owner);
+        vm.prank(rulesetOwner);
+        niftyPass = new NiftyPass(rulesetOwner);
         mockNFT = new MockERC721();
-        vm.stopPrank();
     }
 
-    function testCreateRuleset() public {
-        vm.prank(owner);
+    function _createRuleset() internal returns (uint256 rulesetId) {
+        vm.prank(rulesetOwner);
+        rulesetId = niftyPass.createRuleset();
+    }
+
+    function testCreateRulesetMintsAdminNFTAndEmitsEvent() public {
+        vm.expectEmit(true, true, true, true);
+        emit RulesetCreated(1, rulesetOwner);
+
+        vm.prank(rulesetOwner);
         uint256 rulesetId = niftyPass.createRuleset();
+
+        assertEq(rulesetId, 1);
+        assertEq(niftyPass.ownerOf(rulesetId), rulesetOwner);
         assertEq(niftyPass.getRulesetCount(), 1);
-        assertEq(niftyPass.ownerOf(rulesetId), owner);
     }
 
-    function testAddRule() public {
-        vm.startPrank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
-        uint256[] memory params = new uint256[](1);
-        params[0] = 1;
-        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
-        NiftyPass.Rule[] memory rules = niftyPass.getRulesetRules(rulesetId);
-        assertEq(rules.length, 1);
-        assertEq(uint(rules[0].ruleType), uint(NiftyPass.RuleType.OwnsCount));
-        vm.stopPrank();
+    function testCreateMultipleRulesetsAndDeleteTracksCount() public {
+        uint256 first = _createRuleset();
+        uint256 second = _createRuleset();
+        assertEq(first, 1);
+        assertEq(second, 2);
+        assertEq(niftyPass.getRulesetCount(), 2);
+
+        vm.prank(rulesetOwner);
+        niftyPass.removeRuleset(first);
+
+        assertEq(niftyPass.getRulesetCount(), 1);
     }
 
-    function testCheckRuleset() public {
-        vm.startPrank(owner);
+    function testRemoveRulesetDeactivatesRuleset() public {
+        uint256 rulesetId = _createRuleset();
 
-        uint256 rulesetId = niftyPass.createRuleset();
-        uint256[] memory params = new uint256[](1);
-        params[0] = 2;
-        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
+        vm.expectEmit(true, true, true, true);
+        emit RulesetRemoved(rulesetId);
 
-        mockNFT.mint(user, 1);
-
-        bool result = niftyPass.checkRuleset(rulesetId, user);
-        assertFalse(result);
-
-        mockNFT.mint(user, 2);
-        result = niftyPass.checkRuleset(rulesetId, user);
-        assertTrue(result);
-
-        vm.stopPrank();
-    }
-
-    function testRemoveRule() public {
-        vm.startPrank(owner);
-
-        uint256 rulesetId = niftyPass.createRuleset();
-        uint256[] memory params = new uint256[](1);
-        params[0] = 1;
-        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
-        niftyPass.removeRule(rulesetId, 0);
-        NiftyPass.Rule[] memory rules = niftyPass.getRulesetRules(rulesetId);
-        assertEq(rules.length, 0);
-
-        vm.stopPrank();
-    }
-
-    function testRemoveRuleset() public {
-        vm.startPrank(owner);
-
-        uint256 rulesetId = niftyPass.createRuleset();
+        vm.prank(rulesetOwner);
         niftyPass.removeRuleset(rulesetId);
-        assertEq(niftyPass.getRulesetCount(), 0);
 
-        vm.expectRevert("Ruleset does not exist");
+        vm.expectRevert(bytes("Ruleset does not exist"));
         niftyPass.getRulesetRules(rulesetId);
 
-        vm.stopPrank();
+        vm.expectRevert(bytes("Ruleset does not exist"));
+        niftyPass.checkRuleset(rulesetId, user);
     }
 
-    function testOnlyOwnerCanModifyRuleset() public {
-        vm.prank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
-
+    function testOnlyRulesetOwnerCanModifyRuleset() public {
+        uint256 rulesetId = _createRuleset();
         uint256[] memory params = new uint256[](1);
         params[0] = 1;
 
-        vm.expectRevert("Not the owner of this ruleset");
-        vm.prank(user);
+        vm.expectRevert(bytes("Not the owner of this ruleset"));
+        vm.prank(otherUser);
         niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
 
-        vm.expectRevert("Not the owner of this ruleset");
-        vm.prank(user);
+        vm.expectRevert(bytes("Not the owner of this ruleset"));
+        vm.prank(otherUser);
         niftyPass.removeRuleset(rulesetId);
+
+        vm.expectRevert(bytes("Not the owner of this ruleset"));
+        vm.prank(otherUser);
+        niftyPass.removeRule(rulesetId, 0);
     }
 
-    function testTransferRulesetOwnership() public {
-        vm.prank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
+    function testRulesetControlTransfersWithNFT() public {
+        uint256 rulesetId = _createRuleset();
 
-        vm.prank(owner);
-        niftyPass.transferFrom(owner, user, rulesetId);
-
-        assertEq(niftyPass.ownerOf(rulesetId), user);
+        vm.prank(rulesetOwner);
+        niftyPass.transferFrom(rulesetOwner, newRulesetOwner, rulesetId);
 
         uint256[] memory params = new uint256[](1);
         params[0] = 1;
 
-        vm.prank(user);
+        vm.prank(newRulesetOwner);
         niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
 
-        vm.expectRevert("Not the owner of this ruleset");
-        vm.prank(owner);
+        vm.expectRevert(bytes("Not the owner of this ruleset"));
+        vm.prank(rulesetOwner);
         niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
     }
 
-    function testMultipleRulesets() public {
-        vm.startPrank(owner);
-        uint256 rulesetId1 = niftyPass.createRuleset();
-        uint256 rulesetId2 = niftyPass.createRuleset();
-        assertEq(niftyPass.getRulesetCount(), 2);
-        assertEq(niftyPass.ownerOf(rulesetId1), owner);
-        assertEq(niftyPass.ownerOf(rulesetId2), owner);
-        vm.stopPrank();
+    function testAddAndReadRule() public {
+        uint256 rulesetId = _createRuleset();
 
-        assertEq(niftyPass.getRulesetCount(), 2);
-    }
-
-   function testOwnsCountOfRule() public {
-        vm.startPrank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
-        uint256[] memory params = new uint256[](4);
-        params[0] = 2; // Require ownership of 2 tokens from the list
-        params[1] = 5;
-        params[2] = 10;
-        params[3] = 15;
-        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCountOf, address(mockNFT), params);
-        vm.stopPrank();
-
-        mockNFT.mint(user, 1);
-        mockNFT.mint(user, 5);
-        
-        bool result = niftyPass.checkRuleset(rulesetId, user);
-        assertFalse(result); // User only owns 1 token from the list, needs 2
-
-        mockNFT.mint(user, 10);
-        result = niftyPass.checkRuleset(rulesetId, user);
-        assertTrue(result); // Now user owns 2 tokens from the list
-
-        mockNFT.mint(user, 15);
-        result = niftyPass.checkRuleset(rulesetId, user);
-        assertTrue(result); // User still meets the criteria
-    }
-
-    function testCheckRulesetWithMultipleRules() public {
-        vm.startPrank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
-        
-        uint256[] memory countParams = new uint256[](1);
-        countParams[0] = 2;
-        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), countParams);
-        
-        uint256[] memory idParams = new uint256[](1);
-        idParams[0] = 5;
-        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsId, address(mockNFT), idParams);
-        vm.stopPrank();
-
-        mockNFT.mint(user, 1);
-        mockNFT.mint(user, 2);
-
-        bool result = niftyPass.checkRuleset(rulesetId, user);
-        assertFalse(result); // User doesn't own token ID 5
-
-        mockNFT.mint(user, 5);
-        result = niftyPass.checkRuleset(rulesetId, user);
-        assertTrue(result); // Now user satisfies both rules
-    }
-
-    function testOwnsCountRule() public {
-        vm.startPrank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
         uint256[] memory params = new uint256[](1);
         params[0] = 2;
+
+        vm.expectEmit(true, true, true, true);
+        emit RuleAdded(rulesetId, 0, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
+
+        vm.prank(rulesetOwner);
         niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
-        vm.stopPrank();
+
+        NiftyPass.Rule[] memory rules = niftyPass.getRulesetRules(rulesetId);
+        assertEq(rules.length, 1);
+        assertEq(uint256(rules[0].ruleType), uint256(NiftyPass.RuleType.OwnsCount));
+        assertEq(rules[0].erc721Contract, address(mockNFT));
+        assertEq(rules[0].params.length, 1);
+        assertEq(rules[0].params[0], 2);
+    }
+
+    function testRemoveRuleSwapsWithLastRule() public {
+        uint256 rulesetId = _createRuleset();
+
+        uint256[] memory countParams = new uint256[](1);
+        countParams[0] = 1;
+        vm.prank(rulesetOwner);
+        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), countParams);
+
+        uint256[] memory idParams = new uint256[](1);
+        idParams[0] = 42;
+        vm.prank(rulesetOwner);
+        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsId, address(mockNFT), idParams);
+
+        vm.expectEmit(true, true, true, true);
+        emit RuleRemoved(rulesetId, 0);
+
+        vm.prank(rulesetOwner);
+        niftyPass.removeRule(rulesetId, 0);
+
+        NiftyPass.Rule[] memory rules = niftyPass.getRulesetRules(rulesetId);
+        assertEq(rules.length, 1);
+        assertEq(uint256(rules[0].ruleType), uint256(NiftyPass.RuleType.OwnsId));
+        assertEq(rules[0].params[0], 42);
+    }
+
+    function testRemoveRuleRevertsForInvalidIndex() public {
+        uint256 rulesetId = _createRuleset();
+
+        vm.expectRevert(bytes("Rule does not exist"));
+        vm.prank(rulesetOwner);
+        niftyPass.removeRule(rulesetId, 0);
+    }
+
+    function testCheckRulesetOwnsCount() public {
+        uint256 rulesetId = _createRuleset();
+        uint256[] memory params = new uint256[](1);
+        params[0] = 2;
+
+        vm.prank(rulesetOwner);
+        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
 
         mockNFT.mint(user, 1);
+        assertFalse(niftyPass.checkRuleset(rulesetId, user));
+
         mockNFT.mint(user, 2);
-
-        bool result = niftyPass.checkRuleset(rulesetId, user);
-        assertTrue(result);
+        assertTrue(niftyPass.checkRuleset(rulesetId, user));
     }
 
-    function testOwnsIdRule() public {
-        vm.startPrank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
+    function testCheckRulesetOwnsId() public {
+        uint256 rulesetId = _createRuleset();
         uint256[] memory params = new uint256[](1);
-        params[0] = 5;
+        params[0] = 7;
+
+        vm.prank(rulesetOwner);
         niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsId, address(mockNFT), params);
-        vm.stopPrank();
 
-        mockNFT.mint(user, 5);
+        mockNFT.mint(user, 1);
+        assertFalse(niftyPass.checkRuleset(rulesetId, user));
 
-        bool result = niftyPass.checkRuleset(rulesetId, user);
-        assertTrue(result);
+        mockNFT.mint(user, 7);
+        assertTrue(niftyPass.checkRuleset(rulesetId, user));
     }
 
-    function testRuleTypes() public {
-        vm.startPrank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
+    function testCheckRulesetOwnsCountOf() public {
+        uint256 rulesetId = _createRuleset();
+        uint256[] memory params = new uint256[](4);
+        params[0] = 2;
+        params[1] = 10;
+        params[2] = 11;
+        params[3] = 12;
+
+        vm.prank(rulesetOwner);
+        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCountOf, address(mockNFT), params);
+
+        mockNFT.mint(user, 10);
+        assertFalse(niftyPass.checkRuleset(rulesetId, user));
+
+        mockNFT.mint(user, 12);
+        assertTrue(niftyPass.checkRuleset(rulesetId, user));
+    }
+
+    function testCheckRulesetOwnsCountOfInvalidParamsReverts() public {
+        uint256 rulesetId = _createRuleset();
+        uint256[] memory params = new uint256[](1);
+        params[0] = 1;
+
+        vm.prank(rulesetOwner);
+        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCountOf, address(mockNFT), params);
+
+        mockNFT.mint(user, 999);
+
+        vm.expectRevert(bytes("Invalid params for OwnsCountOf"));
+        niftyPass.checkRuleset(rulesetId, user);
+    }
+
+    function testCheckRulesetRequiresAllRules() public {
+        uint256 rulesetId = _createRuleset();
 
         uint256[] memory countParams = new uint256[](1);
         countParams[0] = 2;
+        vm.prank(rulesetOwner);
         niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), countParams);
 
-        uint256[] memory countOfParams = new uint256[](4);
-        countOfParams[0] = 2; // Require ownership of 2 tokens from the list
-        countOfParams[1] = 5;
-        countOfParams[2] = 7;
-        countOfParams[3] = 10;
-        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCountOf, address(mockNFT), countOfParams);
-
         uint256[] memory idParams = new uint256[](1);
-        idParams[0] = 15;
+        idParams[0] = 50;
+        vm.prank(rulesetOwner);
         niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsId, address(mockNFT), idParams);
-        vm.stopPrank();
 
         mockNFT.mint(user, 1);
         mockNFT.mint(user, 2);
-        mockNFT.mint(user, 5);
-        mockNFT.mint(user, 7);
-        mockNFT.mint(user, 15);
+        assertFalse(niftyPass.checkRuleset(rulesetId, user));
 
-        bool result = niftyPass.checkRuleset(rulesetId, user);
-        assertTrue(result); // User satisfies all three rule types
+        mockNFT.mint(user, 50);
+        assertTrue(niftyPass.checkRuleset(rulesetId, user));
     }
 
-    function testRulesetActivation() public {
-        vm.startPrank(owner);
-        uint256 rulesetId = niftyPass.createRuleset();
+    function testCheckRulesetReturnsFalseWhenUserHasNoNFTBalance() public {
+        uint256 rulesetId = _createRuleset();
         uint256[] memory params = new uint256[](1);
         params[0] = 1;
-        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsCount, address(mockNFT), params);
-        niftyPass.removeRuleset(rulesetId);
-        vm.stopPrank();
 
-        mockNFT.mint(user, 1);
+        vm.prank(rulesetOwner);
+        niftyPass.addRule(rulesetId, NiftyPass.RuleType.OwnsId, address(mockNFT), params);
 
-        vm.expectRevert("Ruleset does not exist");
-        niftyPass.checkRuleset(rulesetId, user);
+        assertFalse(niftyPass.checkRuleset(rulesetId, user));
     }
 }

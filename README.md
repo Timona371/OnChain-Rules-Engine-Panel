@@ -1,73 +1,125 @@
 # NiftyPass
 
-## Overview
+NiftyPass is an on-chain rules engine that uses ERC721 ownership checks to gate access.
+Each ruleset is represented by a NiftyPass NFT, and the holder of that NFT is the admin of that ruleset.
 
-**NiftyPass** is a robust and flexible ERC721-based toolkit designed to secure systems using configurable rules centered around NFT ownership. By leveraging the power of Non-Fungible Tokens (NFTs), NiftyPass allows developers to define and manage access control mechanisms, ensuring that only authorized users with specific NFT holdings can interact with certain parts of your application or smart contracts.
+## What it does
 
-## Features
+- Create rulesets (`createRuleset`) and mint an admin NFT per ruleset.
+- Add/remove rules in each ruleset.
+- Evaluate whether a user passes all rules in a ruleset (`checkRuleset`).
+- Transfer ruleset control by transferring the ruleset NFT.
 
-- **ERC721 Integration**: NiftyPass is built on the ERC721 standard, ensuring compatibility with a wide range of NFT marketplaces and wallets.
-- **Configurable Rulesets**: Define complex access control rules based on NFT ownership, including:
-  - **OwnsCount**: Requires a user to own a minimum number of NFTs from a specified collection.
-  - **OwnsId**: Requires a user to own a specific NFT by its token ID.
-  - **OwnsCountOf**: Requires a user to own a certain number of NFTs from a list of specified token IDs.
-- **Ruleset Management**: Create, modify, and remove rulesets with ease. Each ruleset is represented by an NFT, granting the bearer authority to administer it.
-- **Access Control Modifiers**: Ensure that only authorized owners can modify rulesets and rules.
-- **Event Emissions**: Track changes and actions within the contract through emitted events for transparency and off-chain integrations.
+## Rule types
 
-## Getting Started
+`RuleType` enum in `NiftyPass.sol`:
 
-### Prerequisites
+- `OwnsCount (0)`: user must own at least `params[0]` tokens from the target ERC721 collection.
+- `OwnsCountOf (1)`: `params[0]` is required count, remaining params are token IDs to check.
+- `OwnsId (2)`: user must own token ID `params[0]`.
 
-- **Foundry**: A blazing-fast toolkit for Ethereum development.
-- **Solidity ^0.8.0**: Ensure your environment supports Solidity version 0.8.0 or higher.
-- **OpenZeppelin Contracts**: Utilized for secure and community-vetted implementations of ERC721 and other standards.
+## Contract
 
-### Installation
+Main contract: `src/NiftyPass.sol`
 
-1. **Clone the Repository**
+Key methods:
 
-   ```bash
-   git clone https://github.com/yourusername/NiftyPass.git
-   cd NiftyPass
-   ```
+- `createRuleset() returns (uint256)`
+- `removeRuleset(uint256 rulesetId)`
+- `addRule(uint256 rulesetId, RuleType ruleType, address erc721Contract, uint256[] params)`
+- `removeRule(uint256 rulesetId, uint256 ruleIndex)`
+- `checkRuleset(uint256 rulesetId, address user) returns (bool)`
+- `getRulesetCount() returns (uint256)`
+- `getRulesetRules(uint256 rulesetId) returns (Rule[] memory)`
 
-2. **Install Dependencies**
+Events:
 
-   NiftyPass relies on Foundry and OpenZeppelin Contracts. Install them using Foundry's package manager.
+- `RulesetCreated`
+- `RulesetRemoved`
+- `RuleAdded`
+- `RuleRemoved`
 
-   ```bash
-   forge install OpenZeppelin/openzeppelin-contracts
-   ```
+## Project structure
 
-## Usage
+- `src/NiftyPass.sol` - core contract
+- `test/NiftyPass.t.sol` - Foundry test suite
+- `script/NiftyPass.s.sol` - deployment script
+- `frontend/` - browser dashboard (`index.html`, `styles.css`, `app.js`)
 
-### Building the Project
+## Requirements
 
-Compile the smart contracts using Forge:
+- [Foundry](https://book.getfoundry.sh/getting-started/installation)
+- An injected wallet for frontend use (MetaMask / Rabby)
+
+## Setup
 
 ```bash
+forge install
 forge build
 ```
 
-### Testing
-
-Run the test suite:
+## Test
 
 ```bash
 forge test
 ```
 
-### Deploying NiftyPass
+## Deploy
 
-Deploy the `NiftyPass` contract using Foundry scripts:
+Deployment script: `script/NiftyPass.s.sol:NiftyPassScript`
+
+Environment variable required:
+
+- `PRIVATE_KEY`
+
+Example:
 
 ```bash
-forge script script/Deploy.s.sol:Deploy --rpc-url <your_rpc_url> --private-key <your_private_key>
+export PRIVATE_KEY=0x...
+forge script script/NiftyPass.s.sol:NiftyPassScript \
+  --rpc-url <RPC_URL> \
+  --broadcast
 ```
 
-Replace `<your_rpc_url>` with your Ethereum network URL and `<your_private_key>` with your Ethereum private key.
+The contract constructor takes `initialOwner`; the script sets this to `vm.addr(PRIVATE_KEY)`.
 
-### Interacting with NiftyPass
+## Frontend dashboard
 
-TODO
+The dashboard is a static app in `frontend/` titled **On-Chain Rules Engine Panel**.
+
+Features:
+
+- Wallet connect and chain detection
+- Contract address validation with inline errors
+- Read actions:
+  - `getRulesetCount`
+  - `getRulesetRules`
+  - `checkRuleset`
+- Write actions:
+  - `createRuleset`
+  - `removeRuleset`
+  - `addRule`
+  - `removeRule`
+- Gas estimation preview before writes
+- Transaction progress and status badges
+- Success/failure output feedback
+
+Run locally:
+
+```bash
+cd frontend
+python3 -m http.server 4173
+```
+
+Open `http://localhost:4173` and:
+
+1. Connect wallet.
+2. Paste deployed NiftyPass address.
+3. Load contract.
+4. Use read/write panels.
+
+## Notes
+
+- `removeRuleset` marks rulesets inactive (it does not burn the NFT).
+- `checkRuleset` requires all rules in a ruleset to pass.
+- If `OwnsCountOf` params are malformed (`length <= 1`), check reverts with `Invalid params for OwnsCountOf`.
